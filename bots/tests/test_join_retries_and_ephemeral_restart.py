@@ -9,7 +9,7 @@ from bots.bot_adapter import BotAdapter
 from bots.bot_controller import BotController
 from bots.google_meet_bot_adapter.google_meet_bot_adapter import GoogleMeetBotAdapter
 from bots.google_meet_bot_adapter.google_meet_ui_methods import UiGoogleBlockingUsException, UiMocapSequenceNotAvailableException
-from bots.models import BotEventTypes
+from bots.models import BotEventTypes, BotStates
 from bots.tasks import restart_bot_in_ephemeral_container_task as restart_task
 from bots.tasks.restart_bot_in_ephemeral_container_task import restart_bot_in_ephemeral_container
 from bots.web_bot_adapter import web_bot_adapter
@@ -110,10 +110,10 @@ class TestBlockedByPlatformRestart(SimpleTestCase):
         docker_restart.assert_not_called()
 
 
-def make_bot(last_event_type):
+def make_bot(last_event_type, old_state=BotStates.JOINING):
     bot = MagicMock(id=42, first_heartbeat_timestamp=123, last_heartbeat_timestamp=456)
     bot.ephemeral_container_name.return_value = "bot-42-bot-abc"
-    last_event = MagicMock(event_type=last_event_type, requested_bot_action_taken_at=timezone.now(), metadata={})
+    last_event = MagicMock(event_type=last_event_type, old_state=old_state, requested_bot_action_taken_at=timezone.now(), metadata={})
     bot.last_bot_event.return_value = last_event
     return bot, last_event
 
@@ -150,8 +150,17 @@ class TestRestartBotInEphemeralContainer(SimpleTestCase):
 
         launch.assert_called_once_with(args=[42], queue="bot_launcher_vm")
 
+    def test_relaunches_a_bot_asked_to_leave_before_it_joined_so_it_can_leave(self, Bot, from_env, launch):
+        bot, _ = make_bot(BotEventTypes.LEAVE_REQUESTED, old_state=BotStates.JOINING)
+        Bot.objects.get.return_value = bot
+        from_env.return_value.containers.get.side_effect = docker.errors.NotFound("gone")
+
+        restart_bot_in_ephemeral_container.run(42)
+
+        launch.assert_called_once_with(args=[42], queue="bot_launcher_vm")
+
     def test_skips_a_bot_that_is_no_longer_waiting_to_join(self, Bot, from_env, launch):
-        bot, last_event = make_bot(BotEventTypes.LEAVE_REQUESTED)
+        bot, last_event = make_bot(BotEventTypes.LEAVE_REQUESTED, old_state=BotStates.JOINED_RECORDING)
         Bot.objects.get.return_value = bot
 
         restart_bot_in_ephemeral_container.run(42)

@@ -4,7 +4,7 @@ import time
 import docker
 from celery import shared_task
 
-from bots.models import Bot, BotEventTypes
+from bots.models import Bot, BotEventTypes, BotStates
 
 from .run_bot_in_ephemeral_container_task import run_bot_in_ephemeral_container
 
@@ -54,8 +54,11 @@ def restart_bot_in_ephemeral_container(self, bot_id):
 
     bot = Bot.objects.get(id=bot_id)
     last_bot_event = bot.last_bot_event()
-    if last_bot_event is None or last_bot_event.event_type != BotEventTypes.JOIN_REQUESTED:
-        logger.info(f"Bot {bot_id} is not in JOINING state, so not restarting its container")
+    # Like restart_bot_pod: a bot asked to leave while its container was down is relaunched
+    # too, so the new run starts in LEAVING and leaves instead of sitting there forever.
+    asked_to_leave_before_joining = last_bot_event is not None and last_bot_event.event_type == BotEventTypes.LEAVE_REQUESTED and last_bot_event.old_state in (BotStates.STAGED, BotStates.JOINING)
+    if last_bot_event is None or (last_bot_event.event_type not in (BotEventTypes.JOIN_REQUESTED, BotEventTypes.STAGED) and not asked_to_leave_before_joining):
+        logger.info(f"Bot {bot_id} is not in JOINING or STAGED state and was not asked to leave before joining, so not restarting its container")
         return {"bot_id": bot_id, "status": "skipped"}
 
     _set_aside_previous_container(docker.from_env(), bot.ephemeral_container_name())
